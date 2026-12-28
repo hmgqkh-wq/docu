@@ -92,8 +92,8 @@
     },
     "gen8-no-shuffle": {
       "patch": "patches/a840/rebased/gen8-no-shuffle.patch",
-      "sha256": "74b28a531636f81a22ccb9a9b7123f15ada3ef245c3c1938b7d9372f74945d15",
-      "size": 151347,
+      "sha256": "3dd63a2539de70c830d7049d253fb09d86f29069b98d4982b6c0d2c2eac7ec6f",
+      "size": 151353,
       "applied_checks": {
         "mesh": true,
         "wave32": true,
@@ -109,8 +109,8 @@
     },
     "gen8-full": {
       "patch": "patches/a840/rebased/gen8-full.patch",
-      "sha256": "dc180a271e00d184cf3de78d0610a42cc48c605483b5b4d57b73342082315d62",
-      "size": 155483,
+      "sha256": "052c20cdeb0f2b2ee38719abdea540d080a8beeaa315d80f4bfa31cb26ce884e",
+      "size": 155489,
       "applied_checks": {
         "mesh": true,
         "wave32": true,
