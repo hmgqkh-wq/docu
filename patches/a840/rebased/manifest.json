@@ -92,8 +92,8 @@
     },
     "gen8-no-shuffle": {
       "patch": "patches/a840/rebased/gen8-no-shuffle.patch",
-      "sha256": "3dd63a2539de70c830d7049d253fb09d86f29069b98d4982b6c0d2c2eac7ec6f",
-      "size": 151353,
+      "sha256": "cca0525a9124d8914e6cd6b695912730cff616eb3d2ca6a71ddd35daf62076bd",
+      "size": 128001,
       "applied_checks": {
         "mesh": true,
         "wave32": true,
