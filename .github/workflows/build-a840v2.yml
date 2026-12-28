@@ -1,0 +1,98 @@
+name: Build Turnip A840v2 (pinned Mesa, strict patches)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Select one exact, hash-verified A840v2 patch set"
+        required: true
+        type: choice
+        default: upstream-minimal
+        options:
+          - upstream-minimal
+          - gen8-core
+          - gen8-mesh-wave32
+          - gen8-mesh-wave32-hangfixes
+          - gen8-no-vbo
+          - gen8-no-shuffle
+          - gen8-full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a840v2-build-${{ github.ref }}-${{ inputs.variant }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      A840_VARIANT: ${{ inputs.variant }}
+      BUILD_VERSION: ${{ github.run_number }}
+      MESA_COMMIT: 6bdce2d3e53f35b3bed209688bffe83c0757b272
+      ANDROID_API: "34"
+      ANDROID_PLATFORM_SDK: "36"
+      BUILD_JOBS: "4"
+      A840V2_SAFE_PIPELINE: "1"
+      WORK_ROOT: ${{ github.workspace }}/turnip_workdir
+      MESA_SOURCE_DIR: ${{ github.workspace }}/turnip_workdir/mesa
+      ANDROID_NDK_ROOT: ${{ github.workspace }}/turnip_workdir/android-ndk-r29
+      A840_OUTPUT_DIR: ${{ github.workspace }}/turnip_workdir/out
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Install pinned host build dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential ninja-build patch unzip flex bison git python3 python3-pip \
+            pkg-config glslang-tools curl zip zlib1g-dev libexpat1-dev
+          python3 -m pip install --break-system-packages meson==1.12.1 mako
+
+      - name: Rebuild and verify split Mesa source archive
+        run: |
+          set -euxo pipefail
+          python3 rebuild_mesa_source.py
+          test "$(tr -d '[:space:]' < mesa_hash.txt)" = "$MESA_COMMIT"
+          test "$(tr -d '[:space:]' < MESA_SOURCE_COMMIT.txt)" = "$MESA_COMMIT"
+          echo "fd128d8bd7de88aca83ef914c581004f27774eba5a37cce20333f18204ca71d8  mesa-source.tar.gz" | sha256sum --check
+          mkdir -p "$WORK_ROOT"
+          tar -xzf mesa-source.tar.gz -C "$WORK_ROOT"
+          test -d "$WORK_ROOT/mesa-main/src/freedreno/vulkan"
+          mv "$WORK_ROOT/mesa-main" "$MESA_SOURCE_DIR"
+
+      - name: Download and verify Android NDK r29
+        run: |
+          set -euxo pipefail
+          cd "$WORK_ROOT"
+          curl -fL --retry 4 --retry-delay 3 \
+            "https://dl.google.com/android/repository/android-ndk-r29-linux.zip" \
+            -o android-ndk-r29-linux.zip
+          EXPECTED_SHA1="$(awk '{print $1}' "$GITHUB_WORKSPACE/NDK_R29_SHA1.txt")"
+          printf '%s  %s\n' "$EXPECTED_SHA1" android-ndk-r29-linux.zip | sha1sum --check
+          test "$(stat -c '%s' android-ndk-r29-linux.zip)" = "783549481"
+          unzip -q android-ndk-r29-linux.zip
+          test -x "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          test -x "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
+          test -x "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+      - name: Build selected A840v2 variant
+        run: |
+          set -euxo pipefail
+          mkdir -p "$A840_OUTPUT_DIR"
+          ./build_turnip.sh 2>&1 | tee "$A840_OUTPUT_DIR/build.log"
+
+      - name: Upload driver, manifest, symbols and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Turnip-A840v2-${{ inputs.variant }}-Mesa6bdce2d-Build${{ github.run_number }}
+          path: |
+            turnip_workdir/out/
+          if-no-files-found: warn
+          retention-days: 30
