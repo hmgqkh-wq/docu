@@ -1,4 +1,3 @@
-
 name: Build Turnip A840v2 (pinned Mesa, strict patches)
 
 on:
@@ -41,6 +40,7 @@ jobs:
       WORK_ROOT: ${{ github.workspace }}/turnip_workdir
       MESA_SOURCE_DIR: ${{ github.workspace }}/turnip_workdir/mesa
       ANDROID_NDK_ROOT: ${{ github.workspace }}/turnip_workdir/android-ndk-r29
+      A840_BUILD_DIR: ${{ github.workspace }}/turnip_workdir/build-a840v2-${{ inputs.variant }}
       A840_OUTPUT_DIR: ${{ github.workspace }}/turnip_workdir/out
 
     steps:
@@ -89,7 +89,48 @@ jobs:
           mkdir -p "$A840_OUTPUT_DIR"
           bash ./build_turnip.sh 2>&1 | tee "$A840_OUTPUT_DIR/build.log"
 
-      - name: Upload driver, manifest, symbols and log
+      - name: Collect Meson diagnostics
+        if: always()
+        run: |
+          set +e
+          DIAG_DIR="$A840_OUTPUT_DIR/diagnostics"
+          mkdir -p "$DIAG_DIR"
+
+          if [[ -f "$A840_BUILD_DIR/meson-logs/meson-log.txt" ]]; then
+            cp "$A840_BUILD_DIR/meson-logs/meson-log.txt" "$DIAG_DIR/meson-log.txt"
+          fi
+
+          for name in intro-buildoptions.json intro-dependencies.json; do
+            if [[ -f "$A840_BUILD_DIR/meson-info/$name" ]]; then
+              cp "$A840_BUILD_DIR/meson-info/$name" "$DIAG_DIR/$name"
+            fi
+          done
+
+          if [[ -f "$A840_BUILD_DIR/build.ninja" ]]; then
+            grep -nE -- '-DHAVE_(SPIRV_TOOLS|ZSTD|ZLIB|COMPRESSION)' \
+              "$A840_BUILD_DIR/build.ninja" > "$DIAG_DIR/mesa-feature-defines.txt" || true
+          fi
+
+          if [[ -f "$A840_BUILD_DIR/meson-private/coredata.dat" ]]; then
+            meson configure "$A840_BUILD_DIR" > "$DIAG_DIR/meson-configure.txt" 2>&1 || true
+          fi
+
+          {
+            echo "=== host pkg-config search path ==="
+            /usr/bin/pkg-config --variable=pc_path pkg-config
+            echo
+            echo "=== SPIRV-Tools pkg-config probe ==="
+            if /usr/bin/pkg-config --exists SPIRV-Tools; then
+              /usr/bin/pkg-config --modversion SPIRV-Tools
+              /usr/bin/pkg-config --cflags --libs SPIRV-Tools
+            else
+              echo "No SPIRV-Tools pkg-config module found"
+            fi
+          } > "$DIAG_DIR/pkg-config-probe.txt" 2>&1
+
+          exit 0
+
+      - name: Upload driver, manifest, symbols and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
