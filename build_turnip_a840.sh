@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 # Strict, isolated build path for Adreno 840.
 # Legacy non-A840 builds use build_turnip_legacy.sh.
@@ -138,7 +137,7 @@ export MESA_GIT_SHA1_OVERRIDE="$CACHE_FINGERPRINT"
 
 # Android AArch64 cross compilation file.
 
-cat > "$WORK_ROOT/android-aarch64-a840.txt" <<EOF
+cat > "$WORK_ROOT/android-aarch64-a840.txt" <<EOF_CROSS
 [binaries]
 c = ['$NDK_BIN/clang', '--target=aarch64-linux-android$ANDROID_API']
 cpp = ['$NDK_BIN/clang++', '--target=aarch64-linux-android$ANDROID_API', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
@@ -156,7 +155,7 @@ endian = 'little'
 
 [properties]
 needs_exe_wrapper = true
-EOF
+EOF_CROSS
 
 echo "[A840v2] Variant: $A840_VARIANT"
 echo "[A840v2] Mesa source commit: $MESA_COMMIT"
@@ -165,11 +164,14 @@ echo "[A840v2] Cache fingerprint: $CACHE_FINGERPRINT"
 echo "[A840v2] Android API: $ANDROID_API"
 echo "[A840v2] Build jobs: $BUILD_JOBS"
 echo "[A840v2] ZSTD: explicitly disabled"
+echo "[A840v2] SPIRV-Tools: explicitly disabled"
 echo "[A840v2] ZLIB: explicitly enabled"
 
 # Configure Mesa.
-# ZSTD is disabled because host pkg-config must not enable a host library
-# in the Android cross-build. ZLIB remains the compression backend.
+# ZSTD and SPIRV-Tools are disabled to prevent optional host dependencies
+# from being selected in the Android cross-build. SPIRV-Tools is used for
+# SPIR-V debug disassembly (and CLC); this Turnip-only configuration does not
+# enable CLC. ZLIB remains the compression backend.
 
 meson setup "$BUILD_DIR" "$MESA_SOURCE_DIR" \
     --cross-file "$WORK_ROOT/android-aarch64-a840.txt" \
@@ -189,12 +191,17 @@ meson setup "$BUILD_DIR" "$MESA_SOURCE_DIR" \
     -Degl=disabled \
     -Dvideo-codecs= \
     -Dzstd=disabled \
+    -Dspirv-tools=disabled \
     -Dzlib=enabled
 
 # Verify the generated configuration before compiling anything.
 
 if grep -q -- '-DHAVE_ZSTD' "$BUILD_DIR/build.ninja"; then
     fail "ZSTD is still enabled in the Android build configuration"
+fi
+
+if grep -q -- '-DHAVE_SPIRV_TOOLS' "$BUILD_DIR/build.ninja"; then
+    fail "SPIRV-Tools is still enabled in the Android build configuration"
 fi
 
 if ! grep -q -- '-DHAVE_ZLIB' "$BUILD_DIR/build.ninja"; then
@@ -205,8 +212,9 @@ if ! grep -q -- '-DHAVE_COMPRESSION' "$BUILD_DIR/build.ninja"; then
     fail "Mesa compression support is missing"
 fi
 
-echo "[A840v2] Compression configuration verified:"
+echo "[A840v2] Feature configuration verified:"
 echo "[A840v2] HAVE_ZSTD: absent"
+echo "[A840v2] HAVE_SPIRV_TOOLS: absent"
 echo "[A840v2] HAVE_ZLIB: present"
 echo "[A840v2] HAVE_COMPRESSION: present"
 
