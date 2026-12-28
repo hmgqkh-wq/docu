@@ -1,3 +1,4 @@
+
 name: Build Turnip A840v2 (pinned Mesa, strict patches)
 
 on:
@@ -85,7 +86,7 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p "$A840_OUTPUT_DIR"
-          ./build_turnip.sh 2>&1 | tee "$A840_OUTPUT_DIR/build.log"
+          bash ./build_turnip.sh 2>&1 | tee "$A840_OUTPUT_DIR/build.log"
 
       - name: Upload driver, manifest, symbols and log
         if: always()
