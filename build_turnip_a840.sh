@@ -32,7 +32,12 @@ ANDROID_API="${ANDROID_API:-34}"
 ANDROID_PLATFORM_SDK="${ANDROID_PLATFORM_SDK:-36}"
 BUILD_JOBS="${BUILD_JOBS:-$(nproc)}"
 
-NDK_BIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+NDK_PREBUILT="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
+NDK_BIN="$NDK_PREBUILT/bin"
+NDK_SYSROOT="$NDK_PREBUILT/sysroot"
+TARGET_ZLIB_LIB_DIR="$NDK_SYSROOT/usr/lib/aarch64-linux-android/$ANDROID_API"
+TARGET_ZLIB_SO="$TARGET_ZLIB_LIB_DIR/libz.so"
+TARGET_ZLIB_PC_DIR="$WORK_ROOT/ndk-pkgconfig-aarch64"
 
 fail() {
     echo "[A840v2][FATAL] $*" >&2
@@ -65,6 +70,18 @@ grep -q '^Pkg.Revision = 29[.]0[.]14206865$' \
    -x "$NDK_BIN/llvm-readelf" && \
    -x "$NDK_BIN/ld.lld" ]] \
     || fail "NDK r29 LLVM tools are incomplete"
+
+[[ -f "$NDK_SYSROOT/usr/include/zlib.h" ]] \
+    || fail "NDK sysroot zlib.h is missing"
+
+[[ -s "$TARGET_ZLIB_SO" ]] \
+    || fail "NDK AArch64 API-$ANDROID_API libz.so is missing: $TARGET_ZLIB_SO"
+
+TARGET_ZLIB_ELF_HEADER="$("$NDK_BIN/llvm-readelf" --file-header "$TARGET_ZLIB_SO")"
+grep -q 'Class:.*ELF64' <<< "$TARGET_ZLIB_ELF_HEADER" \
+    || fail "NDK libz.so is not ELF64"
+grep -q 'Machine:.*AArch64' <<< "$TARGET_ZLIB_ELF_HEADER" \
+    || fail "NDK libz.so is not AArch64"
 
 [[ "$BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] \
     || fail "BUILD_JOBS must be a positive integer"
@@ -135,17 +152,48 @@ CACHE_FINGERPRINT="$(
 
 export MESA_GIT_SHA1_OVERRIDE="$CACHE_FINGERPRINT"
 
+# Provide a target-specific zlib.pc. The Ubuntu runner's zlib.pc points at
+# /usr/lib/x86_64-linux-gnu/libz.so and must never be used for this Android build.
+mkdir -p "$TARGET_ZLIB_PC_DIR"
+ZLIB_VERSION="$(awk -F'"' '/^[[:space:]]*#define[[:space:]]+ZLIB_VERSION[[:space:]]+"/ { print $2; exit }' \
+    "$NDK_SYSROOT/usr/include/zlib.h")"
+[[ -n "$ZLIB_VERSION" ]] || fail "Could not read ZLIB_VERSION from the NDK zlib.h"
+
+cat > "$TARGET_ZLIB_PC_DIR/zlib.pc" <<EOF_ZLIB_PC
+prefix=$NDK_SYSROOT
+exec_prefix=\${prefix}
+includedir=\${prefix}/usr/include
+libdir=$TARGET_ZLIB_LIB_DIR
+
+Name: zlib
+Description: Android NDK AArch64 zlib (API $ANDROID_API)
+Version: $ZLIB_VERSION
+Libs: \${libdir}/libz.so
+Cflags: -I\${includedir}
+EOF_ZLIB_PC
+
+TARGET_ZLIB_PKG_PROBE="$(PKG_CONFIG_PATH="$TARGET_ZLIB_PC_DIR" /usr/bin/pkg-config --cflags --libs zlib)"
+echo "[A840v2] Target zlib pkg-config: $TARGET_ZLIB_PKG_PROBE"
+grep -Fq "$TARGET_ZLIB_SO" <<< "$TARGET_ZLIB_PKG_PROBE" \
+    || fail "pkg-config did not select the NDK AArch64 libz.so"
+if grep -q '/usr/lib/x86_64-linux-gnu' <<< "$TARGET_ZLIB_PKG_PROBE"; then
+    fail "Host x86_64 zlib leaked into the Android pkg-config probe"
+fi
+
 # Android AArch64 cross compilation file.
 
 cat > "$WORK_ROOT/android-aarch64-a840.txt" <<EOF_CROSS
 [binaries]
-c = ['$NDK_BIN/clang', '--target=aarch64-linux-android$ANDROID_API']
-cpp = ['$NDK_BIN/clang++', '--target=aarch64-linux-android$ANDROID_API', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+c = ['$NDK_BIN/clang', '--target=aarch64-linux-android$ANDROID_API', '--sysroot=$NDK_SYSROOT']
+cpp = ['$NDK_BIN/clang++', '--target=aarch64-linux-android$ANDROID_API', '--sysroot=$NDK_SYSROOT', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
 ar = '$NDK_BIN/llvm-ar'
 strip = '$NDK_BIN/llvm-strip'
 c_ld = '$NDK_BIN/ld.lld'
 cpp_ld = '$NDK_BIN/ld.lld'
 pkg-config = ['/usr/bin/pkg-config']
+
+[built-in options]
+pkg_config_path = ['$TARGET_ZLIB_PC_DIR']
 
 [host_machine]
 system = 'android'
@@ -165,15 +213,17 @@ echo "[A840v2] Android API: $ANDROID_API"
 echo "[A840v2] Build jobs: $BUILD_JOBS"
 echo "[A840v2] ZSTD: explicitly disabled"
 echo "[A840v2] SPIRV-Tools: explicitly disabled"
-echo "[A840v2] ZLIB: explicitly enabled"
+echo "[A840v2] ZLIB: NDK AArch64 API-$ANDROID_API ($ZLIB_VERSION)"
+echo "[A840v2] ZLIB library: $TARGET_ZLIB_SO"
+echo "[A840v2] ZLIB pkg-config: $TARGET_ZLIB_PC_DIR/zlib.pc"
 
 # Configure Mesa.
 # ZSTD and SPIRV-Tools are disabled to prevent optional host dependencies
-# from being selected in the Android cross-build. SPIRV-Tools is used for
-# SPIR-V debug disassembly (and CLC); this Turnip-only configuration does not
-# enable CLC. ZLIB remains the compression backend.
+# from being selected in the Android cross-build. ZLIB is intentionally kept
+# enabled, but its pkg-config metadata now points directly to the NDK AArch64
+# system stub instead of the Ubuntu host library.
 
-meson setup "$BUILD_DIR" "$MESA_SOURCE_DIR" \
+PKG_CONFIG_PATH="$TARGET_ZLIB_PC_DIR" meson setup "$BUILD_DIR" "$MESA_SOURCE_DIR" \
     --cross-file "$WORK_ROOT/android-aarch64-a840.txt" \
     --prefix "$STAGE_DIR" \
     --libdir lib \
@@ -212,10 +262,39 @@ if ! grep -q -- '-DHAVE_COMPRESSION' "$BUILD_DIR/build.ninja"; then
     fail "Mesa compression support is missing"
 fi
 
+python3 - "$BUILD_DIR" "$TARGET_ZLIB_SO" <<'PY_ZLIB_CHECK'
+import json
+import subprocess
+import sys
+
+build_dir, expected_zlib = sys.argv[1:]
+raw = subprocess.check_output(
+    ["meson", "introspect", "--dependencies", build_dir], text=True
+)
+deps = json.loads(raw)
+zlib_deps = [d for d in deps if str(d.get("name", "")).lower() == "zlib"]
+if not zlib_deps:
+    raise SystemExit("[A840v2][FATAL] Meson introspection did not report a zlib dependency")
+
+args = []
+for dep in zlib_deps:
+    args.extend(dep.get("link_args") or [])
+    args.extend(dep.get("compile_args") or [])
+resolved = " ".join(str(arg) for arg in args)
+if expected_zlib not in resolved:
+    raise SystemExit(
+        "[A840v2][FATAL] Mesa did not resolve zlib to the expected NDK library. "
+        f"Expected {expected_zlib}; got: {resolved}"
+    )
+if "/usr/lib/x86_64-linux-gnu" in resolved:
+    raise SystemExit("[A840v2][FATAL] Host x86_64 library leaked into Mesa zlib dependency")
+print(f"[A840v2] Meson zlib dependency verified: {expected_zlib}")
+PY_ZLIB_CHECK
+
 echo "[A840v2] Feature configuration verified:"
 echo "[A840v2] HAVE_ZSTD: absent"
 echo "[A840v2] HAVE_SPIRV_TOOLS: absent"
-echo "[A840v2] HAVE_ZLIB: present"
+echo "[A840v2] HAVE_ZLIB: present (NDK AArch64 library verified)"
 echo "[A840v2] HAVE_COMPRESSION: present"
 
 # Compile and install.
